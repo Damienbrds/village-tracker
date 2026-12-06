@@ -105,6 +105,7 @@
   };
   const TABS = [
     { id: 'overview', label: "Vue d'ensemble" },
+    { id: 'plan', label: 'Plan & ressources' },
     { id: 'buildings', label: 'Bâtiments', village: 'home', groups: ['core', 'defense', 'trap', 'army', 'resource', 'other'] },
     { id: 'walls', label: 'Murs', village: 'home', groups: ['wall'] },
     { id: 'lab', label: 'Laboratoire', village: 'home', groups: ['troop', 'dark', 'spell', 'darkspell', 'siege', 'squad'] },
@@ -361,7 +362,7 @@
     const H = Math.max(model.th, settings.target || model.th);
     const sums = {};
     for (const tab of TABS.slice(1)) {
-      if (tab.village === 'bb' && !model.bh) continue;
+      if (!tab.groups || (tab.village === 'bb' && !model.bh)) continue;
       sums[tab.id] = summarize(analyzeTab(tab, model, hallFor(tab, model, settings), now));
     }
     const home = ['buildings', 'walls', 'lab', 'heroes', 'equipment'].map((k) => sums[k]).filter(Boolean);
@@ -613,6 +614,222 @@
     </div>`;
   }
 
+  // ---------------------------------------------------------------- Plan d'amélioration & historique des ressources
+  const HIST_KEY = 'vt.history';
+  const PLAN_GROUPS = ['core', 'defense', 'trap', 'army', 'resource', 'other', 'troop', 'dark', 'spell', 'darkspell', 'siege', 'squad', 'hero', 'pet', 'guardian'];
+  const CHART_RES = ['gold', 'elixir', 'dark'];
+  const DAY = 86400000;
+  const poleOf = (it) => (it.k === 'pet' ? 'pet' : it.k === 'unit' || it.k === 'spell' ? 'lab' : 'builder');
+  const POLE_LABEL = { builder: 'Ouvriers', lab: 'Laboratoire', pet: 'Animalerie' };
+  const shortDate = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' });
+  const monthDate = new Intl.DateTimeFormat('fr-FR', { month: 'short', year: '2-digit' });
+
+  // Photo des ressources restantes à dépenser au moment d'un export (sert à tracer l'historique).
+  function snapshotOf(m) {
+    const H = m.th;
+    const s = summarize(analyzeTab({ village: 'home', groups: PLAN_GROUPS }, m, H, m.ts));
+    const w = summarize(analyzeTab({ village: 'home', groups: ['wall'] }, m, H, m.ts));
+    return { ts: m.ts, th: m.th, H, res: { gold: s.res.gold || 0, elixir: s.res.elixir || 0, dark: s.res.dark || 0 }, wall: w.res.wall || 0, pct: s.pct };
+  }
+  function recordSnapshot(m) {
+    try {
+      const hist = store.get(HIST_KEY, []);
+      if (hist.some((h) => h.ts === m.ts)) return;
+      hist.push(snapshotOf(m));
+      hist.sort((a, b) => a.ts - b.ts);
+      store.set(HIST_KEY, hist.slice(-300));
+    } catch (e) { console.error(e); }
+  }
+
+  // Simulation : à chaque fois qu'un ouvrier (ou le labo) se libère, il lance l'amélioration POSSIBLE la plus chère.
+  // Durées réduites par potions et assistants, comme dans la vue d'ensemble. Les murs (instantanés) sont à part.
+  function buildPlan(now) {
+    const H = Math.max(model.th, settings.target || model.th);
+    const rows = analyzeTab({ village: 'home', groups: PLAN_GROUPS }, model, H, now);
+    const K = BUILDER_HUTS.reduce((n, id) => n + (model.owned[id]?.length || 0), 0) || 1;
+    const factor = {
+      builder: withPotions(1, settings.potions.builder, helperExtra('builder', K)),
+      lab: withPotions(1, settings.potions.lab, helperExtra('lab', 1)),
+      pet: withPotions(1, settings.potions.pet),
+    };
+    const insts = { builder: [], lab: [], pet: [] };
+    const busy = { builder: [], lab: [], pet: [] };
+    for (const a of rows) {
+      const pole = poleOf(a.it);
+      for (const o of a.inst) {
+        const jobs = [];
+        for (let L = o.eff + 1; L <= a.max; L++) {
+          const r = a.it.lv[L - 1];
+          if (!r) continue;
+          const cost = r[2] || 0, dur = (r[3] || 0) * 1000 * factor[pole];
+          if (!cost && !dur) continue;
+          jobs.push({ id: a.id, it: a.it, pole, from: L - 1, to: L, cost, dur, res: RES_KEY[a.it.r] || 'gold', build: L === 1 });
+        }
+        const ready = o.end && o.end > now ? o.end - now : 0;
+        if (ready) busy[pole].push(ready);
+        if (jobs.length) insts[pole].push({ jobs, i: 0, ready });
+      }
+    }
+    const out = [];
+    const ends = {};
+    for (const pole of Object.keys(insts)) {
+      const n = pole === 'builder' ? K : 1;
+      const slots = Array.from({ length: n }, (_, i) => busy[pole].sort((x, y) => x - y)[i] || 0);
+      const list = insts[pole];
+      ends[pole] = 0;
+      for (let guard = 0; guard < 30000; guard++) {
+        const active = list.filter((x) => x.i < x.jobs.length);
+        if (!active.length) break;
+        let si = 0;
+        for (let k = 1; k < slots.length; k++) if (slots[k] < slots[si]) si = k;
+        let t = slots[si];
+        let cand = active.filter((x) => x.ready <= t);
+        if (!cand.length) { t = Math.min(...active.map((x) => x.ready)); cand = active.filter((x) => x.ready <= t); }
+        const best = cand.reduce((b, x) => {
+          const jb = b.jobs[b.i], jx = x.jobs[x.i];
+          return jx.cost > jb.cost || (jx.cost === jb.cost && jx.dur > jb.dur) ? x : b;
+        });
+        const job = best.jobs[best.i++];
+        job.start = t; job.end = t + job.dur;
+        best.ready = job.end; slots[si] = job.end;
+        ends[pole] = Math.max(ends[pole], job.end);
+        out.push(job);
+      }
+    }
+    out.sort((a, b) => a.start - b.start || b.cost - a.cost);
+    const totals = {}, series = {};
+    for (const k of CHART_RES) totals[k] = out.reduce((n, j) => n + (j.res === k ? j.cost : 0), 0);
+    for (const k of CHART_RES) {
+      let cum = 0;
+      series[k] = [[0, totals[k]]];
+      for (const j of out) if (j.res === k && j.cost) { cum += j.cost; series[k].push([j.start, totals[k] - cum]); }
+    }
+    const span = Math.max(DAY, ...Object.values(ends));
+    const walls = summarize(analyzeTab({ village: 'home', groups: ['wall'] }, model, H, now)).res.wall || 0;
+    return { H, K, out, totals, series, ends, span, walls, factor };
+  }
+
+  function niceMax(v) {
+    const mag = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const m of [1, 1.5, 2, 3, 5, 10]) if (m * mag >= v) return m * mag;
+    return 10 * mag;
+  }
+
+  const chartStore = {};
+  function resChart(key, histPts, planPts, now, xmin, xmax) {
+    const W = 320, HT = 190, ml = 46, mr = 10, mt = 12, mb = 24;
+    const ymax = niceMax(Math.max(1, ...histPts.map((p) => p[1]), ...planPts.map((p) => p[1])));
+    const sx = (t) => ml + ((t - xmin) / (xmax - xmin)) * (W - ml - mr);
+    const sy = (v) => mt + (1 - v / ymax) * (HT - mt - mb);
+    const path = (pts) => pts.map((p, i) => `${i ? 'L' : 'M'}${sx(p[0]).toFixed(1)} ${sy(p[1]).toFixed(1)}`).join('');
+    const yTicks = [0, 0.5, 1].map((f) => `<line class="gridl" x1="${ml}" x2="${W - mr}" y1="${sy(ymax * f)}" y2="${sy(ymax * f)}"/><text class="ax" x="${ml - 6}" y="${sy(ymax * f) + 3}" text-anchor="end">${f ? fmtNum(ymax * f) : '0'}</text>`).join('');
+    const xTicks = [0, 1, 2, 3].map((i) => {
+      const t = xmin + ((xmax - xmin) * i) / 3;
+      return `<text class="ax" x="${sx(t)}" y="${HT - 6}" text-anchor="${i === 0 ? 'start' : i === 3 ? 'end' : 'middle'}">${monthDate.format(new Date(t))}</text>`;
+    }).join('');
+    const hp = histPts.length > 1 ? `<path class="ln hist" d="${path(histPts)}"/>` : '';
+    chartStore[key] = { W, ml, mr, xmin, xmax, pts: [...histPts.map((p) => [p[0], p[1], 'h']), ...planPts.map((p) => [p[0], p[1], 'p'])], sx, sy };
+    return `<svg viewBox="0 0 ${W} ${HT}" role="img" aria-label="Ressources restantes à dépenser : ${RES[key].label}">
+      ${yTicks}${xTicks}
+      <line class="today" x1="${sx(now)}" x2="${sx(now)}" y1="${mt}" y2="${HT - mb}"/>
+      <path class="ln proj" d="${path(planPts)}"/>${hp}
+      <circle class="dot-now" cx="${sx(now)}" cy="${sy(planPts[0][1])}" r="4"/>
+      <line class="cross" x1="0" x2="0" y1="${mt}" y2="${HT - mb}" display="none"/>
+      <circle class="cdot" r="4" display="none"/>
+    </svg><div class="chart-tip" hidden></div>`;
+  }
+
+  document.addEventListener('pointermove', (e) => {
+    const wrap = e.target.closest && e.target.closest('.chart-wrap');
+    document.querySelectorAll('.chart-wrap.active').forEach((w) => {
+      if (w === wrap) return;
+      w.classList.remove('active');
+      w.querySelectorAll('.cross, .cdot').forEach((n) => n.setAttribute('display', 'none'));
+      w.querySelector('.chart-tip').hidden = true;
+    });
+    if (!wrap) return;
+    const c = chartStore[wrap.dataset.chart];
+    if (!c) return;
+    const svg = wrap.querySelector('svg'), r = svg.getBoundingClientRect();
+    const t = c.xmin + (((e.clientX - r.left) / r.width) * c.W - c.ml) / (c.W - c.ml - c.mr) * (c.xmax - c.xmin);
+    let best = c.pts[0];
+    for (const p of c.pts) if (Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+    const x = c.sx(best[0]), y = c.sy(best[1]);
+    const cross = svg.querySelector('.cross'), dot = svg.querySelector('.cdot'), tip = wrap.querySelector('.chart-tip');
+    cross.setAttribute('x1', x); cross.setAttribute('x2', x); dot.setAttribute('cx', x); dot.setAttribute('cy', y);
+    cross.removeAttribute('display'); dot.removeAttribute('display'); tip.hidden = false;
+    wrap.classList.add('active');
+    tip.innerHTML = `<b>${fmtNum(best[1])}</b> restant<br><span>${best[2] === 'h' ? 'Mesuré' : 'Prévu'} · ${dayFmt.format(new Date(best[0]))}</span>`;
+    tip.style.left = `${Math.min(86, Math.max(14, (x / c.W) * 100))}%`;
+  }, { passive: true });
+
+  function planRow(j, i, now) {
+    const when = j.start <= 0 ? '<b class="now">Maintenant</b>' : `vers le ${shortDate.format(new Date(now + j.start))}`;
+    const dur = j.dur ? fmtDur(j.dur / 1000) : '';
+    return `<div class="plan-row">
+      <span class="rank">${i + 1}</span>${thumb(j.id, j.to, 'thumb sm')}
+      <span class="plan-name">${esc(j.it.n)} <small>${j.build ? 'construction' : `${j.from} → ${j.to}`}${dur ? ` · ⏱ ${dur}` : ''}</small></span>
+      <span class="plan-cost">${costInline({ [j.res]: j.cost })}</span>
+      <span class="plan-when">${when}</span>
+    </div>`;
+  }
+
+  function renderPlan(now) {
+    const plan = buildPlan(now);
+    if (!plan.out.length) return '<div class="card"><div class="empty">Plus rien à améliorer sur ce palier d\'HDV 🎉</div></div>';
+    const hist = store.get(HIST_KEY, []).filter((h) => h.H === plan.H && h.ts < now);
+    const xmax = now + plan.span;
+    const xmin = hist.length ? Math.min(hist[0].ts, now - plan.span * 0.04) : now - plan.span * 0.06;
+
+    const charts = CHART_RES.filter((k) => plan.totals[k] > 0 || hist.some((h) => h.res[k] > 0)).map((k) => {
+      const hp = [...hist.map((h) => [h.ts, h.res[k]]), [now, plan.totals[k]]];
+      return `<div class="card">
+        <h2>${resIcon(k)} ${RES[k].label} <span class="sub">reste à dépenser</span></h2>
+        <div class="chart-big c-${RES[k].cls}">${fmtNum(plan.totals[k])}</div>
+        <div class="chart-wrap c-${RES[k].cls}" data-chart="${k}">${resChart(k, hp, plan.series[k].map((q) => [now + q[0], q[1]]), now, xmin, xmax)}</div>
+      </div>`;
+    }).join('');
+
+    const wins = [[30, 'Dans 30 jours'], [90, 'Dans 3 mois'], [180, 'Dans 6 mois'], [365, 'Dans 1 an'], [Infinity, 'Plan complet']];
+    const spent = (k, d) => plan.out.reduce((n, j) => n + (j.res === k && j.start <= d * DAY ? j.cost : 0), 0);
+    const cols = CHART_RES.filter((k) => plan.totals[k] > 0);
+    const table = `<table class="wall-table need-table">
+      <thead><tr><th>À avoir dépensé</th>${cols.map((k) => `<th class="c-${RES[k].cls}">${RES[k].label}</th>`).join('')}</tr></thead>
+      <tbody>${wins.map(([d, label]) => `<tr><td>${label}</td>${cols.map((k) => `<td>${fmtNum(spent(k, d))}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table>`;
+    const weeks = Math.max(1, plan.span / (7 * DAY));
+    const perWeek = cols.map((k) => `<span class="cost c-${RES[k].cls}">${fmtNum(plan.totals[k] / weeks)} ${RES[k].label.toLowerCase()}</span>`).join(' · ');
+
+    const lists = ['builder', 'lab', 'pet'].map((pole) => {
+      const jobs = plan.out.filter((j) => j.pole === pole);
+      if (!jobs.length) return '';
+      const n = pole === 'builder' ? 10 : 5;
+      return `<div class="section"><div class="section-head"><h3>${POLE_LABEL[pole]}</h3><span class="meta">${jobs.length} amélioration${jobs.length > 1 ? 's' : ''} · fini vers ${dayFmt.format(new Date(now + plan.ends[pole]))}</span></div>
+        <div class="plan-list">${jobs.slice(0, n).map((j, i) => planRow(j, i, now)).join('')}</div>
+        ${jobs.length > n ? `<p class="fineprint">… puis ${jobs.length - n} autres, toujours la plus chère d'abord.</p>` : ''}</div>`;
+    }).join('');
+
+    const free = plan.out.filter((j) => j.pole === 'builder' && j.start <= 0);
+    const tips = [];
+    if (free.length) tips.push(`<b>${free.length} ouvrier${free.length > 1 ? 's' : ''} libre${free.length > 1 ? 's' : ''} maintenant</b> : lance ${free.slice(0, 3).map((j) => `<b>${esc(j.it.n)}</b> (${j.build ? 'construction' : `${j.from}→${j.to}`})`).join(', ')}.`);
+    const labNow = plan.out.find((j) => j.pole === 'lab' && j.start <= 0);
+    if (labNow) tips.push(`<b>Laboratoire libre</b> : lance <b>${esc(labNow.it.n)}</b> (${labNow.from}→${labNow.to}).`);
+    const petNow = plan.out.find((j) => j.pole === 'pet' && j.start <= 0);
+    if (petNow) tips.push(`<b>Animalerie libre</b> : lance <b>${esc(petNow.it.n)}</b> (${petNow.from}→${petNow.to}).`);
+    tips.push(`Règle suivie : dès qu'un ouvrier se libère, il prend l'amélioration <b>la plus chère</b> parmi celles qui sont possibles. Garde donc assez de ressources pour la prochaine grosse ligne.`);
+    if (cols.length) tips.push(`Pour ne jamais être bloqué, il te faut produire en moyenne ${perWeek} <b>par semaine</b>.`);
+    if (plan.walls) tips.push(`Murs : ${fmtNum(plan.walls)} restants (or ou élixir), instantanés. Utilise-les pour vider un stockage plein sans retarder les gros chantiers.`);
+
+    return `
+      <div class="notice">Plan pour l'<b>HDV ${plan.H}</b> avec ${plan.K} ouvrier${plan.K > 1 ? 's' : ''}, tes potions et tes assistants (réglables dans la vue d'ensemble). Les durées sont des estimations : une amélioration se paie à son lancement.</div>
+      <div class="card"><h2>Conseils <span class="sub">dans l'ordre</span></h2><ol class="tips">${tips.map((t) => `<li>${t}</li>`).join('')}</ol></div>
+      <div class="legend"><span><i class="lg-solid"></i>Mesuré (tes exports)</span><span><i class="lg-dash"></i>Prévu (plan)</span></div>
+      <div class="chart-grid">${charts}</div>
+      ${hist.length ? '' : '<p class="fineprint">L\'historique se construit tout seul : à chaque nouvel export, un point mesuré s\'ajoute à la courbe.</p>'}
+      <div class="card"><h2>Ce qu'il te faut <span class="sub">cumul dépensé à chaque étape</span></h2>${table}</div>
+      ${lists}`;
+  }
+
   // ---------------------------------------------------------------- Rendu principal
   function renderMeta() {
     if (!model) { $('#meta').innerHTML = ''; return; }
@@ -718,8 +935,8 @@
     renderMeta();
     renderTabs(now);
     const tab = TABS.find((t) => t.id === settings.tab);
-    $('#toolbar').hidden = tab.id === 'overview';
-    $('#content').innerHTML = tab.id === 'overview' ? renderOverview(now) : renderGroups(tab, now);
+    $('#toolbar').hidden = tab.id === 'overview' || tab.id === 'plan';
+    $('#content').innerHTML = tab.id === 'overview' ? renderOverview(now) : tab.id === 'plan' ? renderPlan(now) : renderGroups(tab, now);
   }
 
   // Compte à rebours : on met à jour le texte chaque seconde, et on recalcule tout quand une amélioration se termine.
@@ -789,6 +1006,7 @@
     window.scrollTo({ top: 0 });
     if (!persist) return;
     const saved = store.set(STORE_KEY, raw);
+    recordSnapshot(model);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     if (!saved) { toast("Village affiché, mais impossible de le sauvegarder sur cet appareil (navigation privée ou stockage plein) : il faudra recoller l'export au prochain lancement.", 'bad'); return; }
     const prevTs = prevRaw ? Number(prevRaw.timestamp) || 0 : 0;
@@ -992,7 +1210,7 @@
     let ok = false;
     try { model = buildModel(parseExport(JSON.stringify(saved))); ok = true; } catch { showImport(false); $('#import-error').textContent = "L'export enregistré est illisible : recolle-le pour continuer."; }
     if (ok) {
-      try { showApp(); } catch (e) {
+      try { showApp(); recordSnapshot(model); } catch (e) {
         // Données valides mais affichage en échec : on le dit au lieu de faire croire à une déconnexion.
         console.error(e);
         showImport(false);

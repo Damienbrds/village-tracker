@@ -1,7 +1,7 @@
 // Service worker : rend le site installable et utilisable hors ligne.
 // - Fichiers du site (HTML, CSS, JS, données) : réseau d'abord, cache en secours -> les mises à jour arrivent tout de suite.
 // - Images du jeu : cache d'abord (elles ne changent pas), téléchargées à la première consultation.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SHELL = `shell-${VERSION}`;
 const IMAGES = 'images-v1';
 const SHELL_FILES = [

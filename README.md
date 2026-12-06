@@ -34,6 +34,14 @@ Par défaut ils sont actifs et travaillent **tous les jours** (« H24 ») : le n
 sinon c'est le niveau max de ton HDV (modifiable). Le calcul compte `niveau` heures de progression gagnées par jour
 (boost d'1 h, une fois par jour) ; l'apprenti n'accélère qu'un ouvrier, donc son gain est réparti sur tous tes ouvriers.
 
+## Plan & ressources
+
+L'onglet **Plan & ressources** simule la suite de ton village : dès qu'un ouvrier (ou le labo, l'animalerie) se libère,
+il lance l'amélioration possible **la plus chère**. Tu y trouves des conseils dans l'ordre, une courbe par ressource
+(mesurée à chaque export + prévue), ce qu'il faut avoir dépensé à 30 jours / 3 mois / 6 mois / 1 an, et la liste
+ordonnée des prochaines améliorations. Il tient compte de tes ouvriers, potions et assistants. L'historique se
+construit tout seul : un point est ajouté à chaque nouvel export (l'export du jeu ne contient pas le stock de ressources).
+
 ## Mettre à jour les données du jeu
 
 Après une mise à jour de Clash of Clans (nouvel HDV, nouvelles troupes…) :
