@@ -646,3 +646,14 @@ textarea.dragover { border-color: var(--accent); background: rgba(245,184,61,.08
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast[data-kind="warn"] { border-color: #e8a317; }
 #toast[data-kind="bad"] { border-color: var(--bad); }
+
+/* Assistants (apprenti ouvrier, assistant du labo) dans les panneaux de potions */
+.helper-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line-strong); color: var(--muted); font-size: 12px; }
+.helper-row.off { font-style: italic; }
+.helper-row label { display: flex; align-items: center; gap: 5px; }
+.helper-row input[type="number"] {
+  width: 48px; padding: 3px 6px; border-radius: 8px; background: var(--glass-sunk); border: 1px solid var(--line);
+  color: var(--text); font-variant-numeric: tabular-nums; text-align: center;
+}
+.helper-row .helper-on { color: var(--text); font-weight: 600; }
+.helper-row .helper-gain { color: var(--ok); font-weight: 600; margin-left: auto; }

@@ -27,6 +27,13 @@ L'app fonctionne ensuite hors connexion (`sw.js` garde le site et les images en 
 
 L'export reste dans ton navigateur (localStorage). Rien n'est envoyé ailleurs.
 
+## Assistants (apprenti ouvrier, assistant du labo)
+
+Sur la vue d'ensemble, sous les panneaux **Ouvriers** et **Laboratoire**, tu peux activer chaque assistant et régler son niveau.
+Par défaut ils sont actifs et travaillent **tous les jours** (« H24 ») : le niveau est lu dans l'export s'il y figure,
+sinon c'est le niveau max de ton HDV (modifiable). Le calcul compte `niveau` heures de progression gagnées par jour
+(boost d'1 h, une fois par jour) ; l'apprenti n'accélère qu'un ouvrier, donc son gain est réparti sur tous tes ouvriers.
+
 ## Mettre à jour les données du jeu
 
 Après une mise à jour de Clash of Clans (nouvel HDV, nouvelles troupes…) :

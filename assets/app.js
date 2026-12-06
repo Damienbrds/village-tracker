@@ -9,6 +9,7 @@
   const TOWN_HALL = 1000001;
   const BUILDER_HALL = 1000034;
   const BUILDER_HUTS = [1000015, 1000064];
+  const HELPER_IDS = { builder: 93000000, lab: 93000001 };
 
   const IMG = window.GAME_IMAGES || {};
   const $ = (s) => document.querySelector(s);
@@ -146,8 +147,10 @@
       }
     }
     const thEntry = owned[TOWN_HALL]?.[0];
+    const helperLvl = {};
+    if (Array.isArray(raw.helpers)) for (const e of raw.helpers) if (e && Number(e.lvl) > 0) helperLvl[e.data] = Number(e.lvl);
     return {
-      raw, ts, owned,
+      raw, ts, owned, helperLvl,
       tag: raw.tag || '',
       th: thEntry?.lvl || 1,
       weapon: thEntry?.weapon || 0,
@@ -280,14 +283,33 @@
   const DEFAULT_POTIONS = { builder: { n: 0, g: 10 }, lab: { n: 3, g: 24 }, pet: { n: 3, g: 24 } };
   let settings = Object.assign({ tab: 'overview', target: 0, hideMax: false, search: '' }, store.get(SETTINGS_KEY, {}));
   settings.potions = Object.assign({}, DEFAULT_POTIONS, settings.potions || {});
+  // Assistants : actifs par défaut (ils travaillent tous les jours, « H24 »). lvl = niveau saisi à la main (sinon export, sinon max de l'HDV).
+  settings.helpers = Object.assign({}, { builder: { on: true, lvl: 0 }, lab: { on: true, lvl: 0 } }, settings.helpers || {});
 
   // Une potion dure 1 h et fait avancer de g heures : sur une semaine (168 h),
   // on avance donc de 168 - n + n×g heures au lieu de 168.
-  function withPotions(sec, p) {
+  // `extra` = heures de progression gagnées par semaine en plus (assistants).
+  function withPotions(sec, p, extra = 0) {
     const n = Math.max(0, +p.n || 0), g = Math.max(1, +p.g || 1);
-    const perWeek = 168 - n + n * g;
+    const perWeek = 168 + extra - n + n * g;
     return sec * (168 / perWeek);
   }
+
+  // Assistant (apprenti ouvrier / assistant du labo) : un boost d'1 h par jour qui donne `niveau` heures de progression en plus.
+  // Il n'accélère qu'un seul ouvrier (ou le labo) : sur plusieurs ouvriers, le gain est réparti (÷ nombre d'ouvriers).
+  function helperInfo(key) {
+    const def = D.helpers && D.helpers[HELPER_IDS[key]];
+    if (!def || !model) return null;
+    const cfg = settings.helpers[key];
+    const unlockTH = def.lv[0][1];
+    const unlocked = model.th >= unlockTH;
+    const maxLvl = def.lv.length;
+    const capAtTH = def.lv.filter((r) => r[1] <= model.th).length;
+    const fromExport = model.helperLvl[HELPER_IDS[key]];
+    const lvl = Math.min(maxLvl, Math.max(0, Math.round(cfg.lvl || fromExport || capAtTH)));
+    return { def, cfg, unlocked, unlockTH, maxLvl, capAtTH, lvl, fromExport, active: unlocked && cfg.on && lvl > 0, hoursPerDay: lvl * (def.boostSec / 3600) };
+  }
+  const helperExtra = (key, workers = 1) => { const h = helperInfo(key); return h && h.active ? (7 * h.hoursPerDay) / workers : 0; };
   const saveSettings = () => store.set(SETTINGS_KEY, settings);
 
   // ---------------------------------------------------------------- Rendu : éléments communs
@@ -382,7 +404,7 @@
             <div class="stat"><div class="v">${fmtDur(labTime)}</div><div class="k">de laboratoire</div></div>
           </div>
           <div class="potions">
-            ${potionPanel('builder', 'Ouvriers', builderTime / builders, now)}
+            ${potionPanel('builder', 'Ouvriers', builderTime / builders, now, builders)}
             ${potionPanel('lab', 'Laboratoire', labTime, now)}
             ${potionPanel('pet', 'Animalerie', petTime, now)}
           </div>
@@ -418,9 +440,21 @@
   }
 
   const dayFmt = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
-  function potionPanel(key, label, sec, now) {
+  function helperRow(key, workers) {
+    const h = helperInfo(key);
+    if (!h) return '';
+    if (!h.unlocked) return `<div class="helper-row off">${esc(h.def.n)} : débloqué à l'HDV ${h.unlockTH}</div>`;
+    const gain = h.active ? `+${fmtDur(h.hoursPerDay * 3600)}/jour${workers > 1 ? ` (sur 1 ouvrier de ${workers})` : ''}` : 'désactivé';
+    return `<div class="helper-row">
+      <label class="helper-on"><input type="checkbox" data-helper="${key}.on" ${h.cfg.on ? 'checked' : ''} aria-label="${esc(h.def.n)} actif"> ${esc(h.def.n)}</label>
+      <label>niv. <input type="number" min="1" max="${h.maxLvl}" step="1" value="${h.lvl}" data-helper="${key}.lvl" aria-label="Niveau : ${esc(h.def.n)}"> / ${h.maxLvl}</label>
+      <span class="helper-gain" title="Boost d'1 h utilisé chaque jour : l'assistant donne autant d'heures de progression en plus que son niveau.">${gain}</span>
+    </div>`;
+  }
+
+  function potionPanel(key, label, sec, now, workers = 1) {
     const p = settings.potions[key];
-    const boosted = withPotions(sec, p);
+    const boosted = withPotions(sec, p, helperExtra(key, workers));
     const saved = sec - boosted;
     const done = sec <= 0;
     return `<div class="potion">
@@ -435,6 +469,7 @@
         <label><input type="number" min="0" max="50" step="1" value="${p.n}" data-potion="${key}.n" aria-label="Potions par semaine (${label})"> potions/sem.</label>
         <label>× <input type="number" min="1" max="100" step="1" value="${p.g}" data-potion="${key}.g" aria-label="Heures gagnées par potion (${label})"> h</label>
       </div>
+      ${HELPER_IDS[key] ? helperRow(key, workers) : ''}
     </div>`;
   }
 
@@ -742,6 +777,7 @@
     const prevTarget = settings.target;
     model = buildModel(raw);
     settings.target = model.th;
+    if (Object.keys(model.helperLvl).length) for (const k of Object.keys(settings.helpers)) settings.helpers[k].lvl = 0;
     try { showApp(); } catch (e) {
       // L'export est lisible mais l'affichage plante : on garde l'ancien village, rien n'est écrasé.
       model = prevModel; settings.target = prevTarget;
@@ -801,6 +837,14 @@
     window.scrollTo({ top: 0 });
   });
   document.addEventListener('change', (e) => {
+    const hk = e.target.dataset?.helper;
+    if (hk) {
+      const [name, field] = hk.split('.');
+      if (field === 'on') settings.helpers[name].on = e.target.checked;
+      else { const v = Math.round(Number(e.target.value)); settings.helpers[name].lvl = Number.isFinite(v) && v > 0 ? v : 0; }
+      saveSettings(); render();
+      return;
+    }
     const key = e.target.dataset?.potion;
     if (!key) return;
     const [pole, field] = key.split('.');

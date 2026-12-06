@@ -149,12 +149,23 @@ const TROOP_GROUP = {
   // Gigabombe = arme de l'HDV, pas un piège à poser.
   if (items[12000020]) { items[12000020].weapon = true; items[12000020].n += " (arme de l'HDV)"; }
 
+  // Assistants (Apprenti constructeur, Assistant de labo…) : [niveau, HDV requis, coût en gemmes, multiplicateur du boost].
+  // Le boost dure `boost_time_seconds` (1 h), utilisable une fois par jour.
+  const helpers = {};
+  for (const x of sd.helpers || []) {
+    if (!(x.levels || []).length) continue;
+    helpers[x._id] = {
+      n: t(x), en: x.name, boostSec: x.levels[0].boost_time_seconds || 3600,
+      lv: x.levels.map((l) => [l.level, l.required_townhall ?? 0, l.upgrade_cost || 0, l.boost_multiplier || 0]),
+    };
+  }
+
   const out = {
     generated: new Date().toISOString().slice(0, 10),
     source: 'ClashKingAssets static_data.json',
     maxTH: sd.buildings.find((b) => b._id === 1000001).levels.length,
     maxBH: sd.buildings.find((b) => b._id === 1000034).levels.length,
-    items, unlocks, hallMerge,
+    items, unlocks, hallMerge, helpers,
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, '// Fichier généré par tools/build-data.js — ne pas modifier à la main.\nwindow.GAME_DATA = ' + JSON.stringify(out) + ';\n');
