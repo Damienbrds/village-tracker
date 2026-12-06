@@ -1,7 +1,7 @@
 // Service worker : rend le site installable et utilisable hors ligne.
 // - Fichiers du site (HTML, CSS, JS, données) : réseau d'abord, cache en secours -> les mises à jour arrivent tout de suite.
 // - Images du jeu : cache d'abord (elles ne changent pas), téléchargées à la première consultation.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL = `shell-${VERSION}`;
 const IMAGES = 'images-v1';
 const SHELL_FILES = [
@@ -47,8 +47,9 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
+  // cache: 'no-cache' : on revalide toujours auprès du serveur (sinon le cache HTTP de GitHub Pages peut servir l'ancienne version ~10 min).
   e.respondWith(
-    fetch(req)
+    fetch(req.url, { cache: 'no-cache' })
       .then((res) => {
         if (res.ok) { const copy = res.clone(); caches.open(SHELL).then((c) => c.put(req, copy)); }
         return res;

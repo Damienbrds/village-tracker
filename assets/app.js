@@ -34,7 +34,7 @@
       try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch { return fallback; }
     },
     set(key, value) {
-      try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* navigation privée */ }
+      try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; /* navigation privée / stockage plein */ }
     },
   };
 
@@ -712,19 +712,54 @@
     $('#import-text').focus();
   }
   function showApp() {
+    // On calcule l'affichage AVANT de changer d'écran : si le rendu plante, on reste sur l'écran précédent avec l'erreur visible.
+    render();
     $('#import-view').hidden = true;
     $('#app-view').hidden = false;
     $('#btn-import').hidden = false;
-    render();
   }
+
+  // Petit message de confirmation en bas de l'écran.
+  let toastTimer;
+  function toast(msg, kind = 'ok') {
+    let el = $('#toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'toast'; el.setAttribute('role', 'status'); el.setAttribute('aria-live', 'polite');
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.dataset.kind = kind;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), kind === 'ok' ? 4500 : 9000);
+  }
+
   function load(text, persist = true) {
     const raw = parseExport(text);
+    const prevRaw = store.get(STORE_KEY, null);
+    const prevModel = model;
+    const prevTarget = settings.target;
     model = buildModel(raw);
-    if (persist) store.set(STORE_KEY, raw);
     settings.target = model.th;
-    saveSettings();
+    try { showApp(); } catch (e) {
+      // L'export est lisible mais l'affichage plante : on garde l'ancien village, rien n'est écrasé.
+      model = prevModel; settings.target = prevTarget;
+      console.error(e);
+      throw new Error(`Export lu, mais l'affichage a échoué (${e.message}). Ton ancien village est conservé.`);
+    }
     $('#import-text').value = '';
-    showApp();
+    saveSettings();
+    window.scrollTo({ top: 0 });
+    if (!persist) return;
+    const saved = store.set(STORE_KEY, raw);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    if (!saved) { toast("Village affiché, mais impossible de le sauvegarder sur cet appareil (navigation privée ou stockage plein) : il faudra recoller l'export au prochain lancement.", 'bad'); return; }
+    const prevTs = prevRaw ? Number(prevRaw.timestamp) || 0 : 0;
+    const ts = Number(raw.timestamp) || 0;
+    if (prevRaw && prevTs && ts === prevTs) toast("Cet export est identique au précédent : rien n'a changé. Dans le jeu, refais Exporter → Copier, puis recolle.", 'warn');
+    else if (prevRaw && prevTs && ts < prevTs) toast('Attention : cet export est plus ancien que le précédent.', 'warn');
+    else toast(prevRaw ? `Village mis à jour (HDV ${model.th}, export ${fmtAgo(model.ts)}).` : `Village importé (HDV ${model.th}).`);
   }
   function tryLoad(text) {
     try { load(text); } catch (e) { $('#import-error').textContent = e.message; }
@@ -845,7 +880,23 @@
 
   // ---------------------------------------------------------------- Application installable
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    // Une nouvelle version du site vient de prendre le relais : on recharge pour utiliser son code (sauf si un export est en cours de collage).
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      if ($('#import-text').value.trim()) return;
+      reloading = true;
+      location.reload();
+    });
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js').then((reg) => {
+        // L'appli installée reste en mémoire des jours : on cherche une nouvelle version à chaque retour au premier plan.
+        const check = () => reg.update().catch(() => {});
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+        setInterval(check, 30 * 60 * 1000);
+      }).catch(() => {});
+    });
   }
   const installBtn = $('#btn-install');
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -894,7 +945,16 @@
   $('#data-version').textContent = `mises à jour du ${D.generated} (HDV max ${D.maxTH})`;
   const saved = store.get(STORE_KEY, null);
   if (saved) {
-    try { model = buildModel(parseExport(JSON.stringify(saved))); showApp(); } catch { showImport(false); }
+    let ok = false;
+    try { model = buildModel(parseExport(JSON.stringify(saved))); ok = true; } catch { showImport(false); $('#import-error').textContent = "L'export enregistré est illisible : recolle-le pour continuer."; }
+    if (ok) {
+      try { showApp(); } catch (e) {
+        // Données valides mais affichage en échec : on le dit au lieu de faire croire à une déconnexion.
+        console.error(e);
+        showImport(false);
+        $('#import-error').textContent = `Ton village est bien enregistré mais l'affichage a échoué (${e.message}). Recharge la page ; si ça persiste, recolle l'export.`;
+      }
+    }
   } else {
     showImport(false);
   }
